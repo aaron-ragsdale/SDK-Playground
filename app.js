@@ -2,7 +2,7 @@ import {createVision,createTracker,cameraMap} from './vendor/vision/index.js';
 const $=id=>document.getElementById(id),video=$('video'),canvas=$('scene'),ctx=canvas.getContext('2d'),W=960,H=540;
 const SDK='60363e8228db4fd9ed3f5a008d167e51284fac3e';
 const settingIds=['model','processor','engine','resolution','limit','adaptive','point','filter','light'];
-let session=null,token=0,state='off',frame=null,received=0,mode='track',lastDraw=0,drawTimes=[],gaps=[],samples=[],events=[],recording=false,started=0,config={},window=[],lastDiag=0,epoch=performance.now();
+let session=null,token=0,state='off',frame=null,received=0,mode='track',lastDraw=0,drawTimes=[],gaps=[],samples=[],events=[],recording=false,started=0,config={},timingWindow=[],lastDiag=0,epoch=performance.now();
 let hit=0,dragged=null,dwell=null,block={x:260,y:365},targetIndex=0,followSum=0,followN=0;
 const targets=[[.22,.23],[.78,.23],[.76,.73],[.24,.73],[.5,.42]];
 const moves={track:['Free tracking','Move your hands and compare the blue and pink cursors.'],touch:['Touch targets','Touch the green target with either cursor. The next target appears after each hit.'],follow:['Follow target','Follow the moving circle with either hand. Distance is cursor-to-target error, not ground truth.'],drag:['Grab & move','Hover over the block for 350 ms to grab it, then carry it to the outlined area. Losing tracking releases it.'],cross:['Cross-body','Cross your arms slowly, then quickly. Watch whether cursor identities stay consistent.']};
@@ -10,14 +10,14 @@ const liveOptions=()=>Object.fromEntries([...settingIds,'background','raw','spee
 function event(type,detail={}){if(recording)events.push({ms:performance.now()-started,type,...detail});}
 function reset(){hit=0;targetIndex=0;dragged=null;dwell=null;block={x:260,y:365};followSum=followN=0;epoch=performance.now();event('reset',{mode});}
 function stop(reason='Camera stopped.'){
- token++;session?.stop();session=null;state='off';frame=null;window=[];stopRecording();settingIds.forEach(k=>$(k).disabled=false);$('start').textContent='Start camera';$('empty').hidden=false;$('live').textContent='CAMERA OFF';$('record').disabled=true;$('status').textContent=reason;$('actual').textContent='No active session';video.style.opacity='0';reset();
+ token++;session?.stop();session=null;state='off';frame=null;timingWindow=[];stopRecording();settingIds.forEach(k=>$(k).disabled=false);$('start').textContent='Start camera';$('empty').hidden=false;$('live').textContent='CAMERA OFF';$('record').disabled=true;$('status').textContent=reason;$('actual').textContent='No active session';video.style.opacity='0';reset();
 }
 async function start(){
  if(state!=='off'){stop();return}
  if(!navigator.mediaDevices?.getUserMedia){$('status').textContent='Camera requires HTTPS or localhost.';return}
  const t=++token;state='opening';$('start').textContent='Cancel';$('status').textContent='Requesting camera and loading the model…';$('empty').hidden=true;$('live').textContent='LOADING';
  settingIds.forEach(k=>$(k).disabled=true);
- config=liveOptions();window=[];drawTimes=[];gaps=[];frame=null;reset();
+ config=liveOptions();timingWindow=[];drawTimes=[];gaps=[];frame=null;reset();
  const tracked=createTracker();
  const adapter={reset(){tracked.reset()},update(poses,at,opts){return {...tracked.update(poses,at,{...opts,mirror:false,aspect:video.videoWidth/video.videoHeight||16/9}),pose:poses?.[0]||null}}};
  const opts={model:config.model,processor:config.processor,engine:config.engine,resolution:+config.resolution,limit:+config.limit,fps:30,adaptiveRate:config.adaptive,point:config.point,filter:config.filter,light:config.light,mirror:false};
@@ -26,7 +26,7 @@ async function start(){
    if(t!==token)return;
    received=performance.now();frame=f;
    if(f.stale){dragged=null;dwell=null;return}
-   window.push({at:received,inference:s.inference,age:s.age});if(window.length>240)window.shift();
+   timingWindow.push({at:received,inference:s.inference,age:s.age});if(timingWindow.length>240)timingWindow.shift();
    if(recording&&samples.length<60000) samples.push({kind:'pose',ms:received-started,mode,background:$('background').value,engine:s.engine,delegate:s.processor,camera_fps:s.cameraFPS,pose_fps:s.fps,inference_ms:s.inference,age_ms:s.age,skipped_total:s.skipped,stale_total:s.stale,rate_cap:s.rateLimit??+config.limit,ready:f.ready,landmarks:f.hands?.length??0,left_x:f.hands?.find(h=>h.side==='left')?.x??null,left_y:f.hands?.find(h=>h.side==='left')?.y??null,right_x:f.hands?.find(h=>h.side==='right')?.x??null,right_y:f.hands?.find(h=>h.side==='right')?.y??null});
   },err=>{if(t===token)stop('Tracking stopped: '+err.message)},adapter);
   await session.start();
@@ -75,10 +75,10 @@ function draw(now){
  if(now-lastDiag>=500){lastDiag=now;updateDiagnostics(now,hands.length)}
 }
 const pct=(a,p)=>a.length?[...a].sort((x,y)=>x-y)[Math.ceil(a.length*p)-1]:null;
-function updateDiagnostics(now,n){const s=session?.stats;window=window.filter(x=>now-x.at<5000);
+function updateDiagnostics(now,n){const s=session?.stats;timingWindow=timingWindow.filter(x=>now-x.at<5000);
  const fmt=x=>x==null?'–':x+' ms';
- $('camera').textContent=s?.cameraFPS??'–';$('pose').textContent=s?.fps??'–';$('render').textContent=drawTimes.length;$('infer').textContent=fmt(pct(window.map(x=>x.inference),.95));$('age').textContent=fmt(pct(window.map(x=>x.age),.95));$('skip').textContent=s?.skipped??'–';
+ $('camera').textContent=s?.cameraFPS??'–';$('pose').textContent=s?.fps??'–';$('render').textContent=drawTimes.length;$('infer').textContent=fmt(pct(timingWindow.map(x=>x.inference),.95));$('age').textContent=fmt(pct(timingWindow.map(x=>x.age),.95));$('skip').textContent=s?.skipped??'–';
  if(s){$('actual').textContent=s.engine+' / '+s.processor+' · '+s.width+'×'+s.height+' · cap '+(s.rateLimit??config.limit)+' FPS'+(s.fallback?' · fallback: '+s.fallback:'');$('counts').textContent=n+' visible cursors · '+s.stale+' stale · render gap p95 '+Math.round(pct(gaps,.95)||0)+' ms'}
- if(recording){if(samples.length>=60000){stopRecording();return}$('recStatus').textContent=((now-started)/1000).toFixed(1)+' s · '+samples.length+' samples';samples.push({kind:'summary',ms:now-started,mode,...liveOptions(),actual_engine:s?.engine,actual_delegate:s?.processor,render_fps:drawTimes.length,camera_fps:s?.cameraFPS,pose_fps:s?.fps,render_gap_p95_ms:pct(gaps,.95),render_gaps_over_50:gaps.filter(x=>x>50).length,inference_p95_ms:pct(window.map(x=>x.inference),.95),age_p95_ms:pct(window.map(x=>x.age),.95),rate_cap:s?.rateLimit,skipped_total:s?.skipped,stale_total:s?.stale,hands:n,hit_count:hit,follow_mean_px:followN?followSum/followN:null})}
+ if(recording){if(samples.length>=60000){stopRecording();return}$('recStatus').textContent=((now-started)/1000).toFixed(1)+' s · '+samples.length+' samples';samples.push({kind:'summary',ms:now-started,mode,...liveOptions(),actual_engine:s?.engine,actual_delegate:s?.processor,render_fps:drawTimes.length,camera_fps:s?.cameraFPS,pose_fps:s?.fps,render_gap_p95_ms:pct(gaps,.95),render_gaps_over_50:gaps.filter(x=>x>50).length,inference_p95_ms:pct(timingWindow.map(x=>x.inference),.95),age_p95_ms:pct(timingWindow.map(x=>x.age),.95),rate_cap:s?.rateLimit,skipped_total:s?.skipped,stale_total:s?.stale,hands:n,hit_count:hit,follow_mean_px:followN?followSum/followN:null})}
 }
 window.addEventListener('pagehide',()=>stop());requestAnimationFrame(draw);
